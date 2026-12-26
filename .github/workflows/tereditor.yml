@@ -1,0 +1,133 @@
+name: Publish tereditor
+
+on:
+  # After CommanderTvis/tereditor's nightly (03:00 UTC) has replaced its release assets.
+  schedule:
+    - cron: "0 6 * * *"
+  # Publishes even when the APK is unchanged, for edits to the config or metadata.
+  workflow_dispatch:
+
+concurrency: tereditor
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REPO: CommanderTvis/tereditor
+  ASSET: tereditor-nightly.apk
+  APP_ID: dev.thinkrail.tereditor
+  PIN: tereditor.pin
+  FDROIDSERVER: fdroidserver==2.4.6
+
+jobs:
+  publish:
+    name: Publish the current nightly APK
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: fetch
+        name: Download the APK and compare checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download nightly --repo "$SOURCE_REPO" --pattern "$ASSET" --dir "$RUNNER_TEMP"
+          sha=$(sha256sum "$RUNNER_TEMP/$ASSET" | cut -d' ' -f1)
+          current=$(sed -n 's/^sha256=//p' "$PIN")
+          if [ "$sha" = "$current" ]; then
+            echo "$ASSET is unchanged ($sha)"
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0
+            version=$(sed -n 's/^version=//p' "$PIN")
+          else
+            commit=$(gh api "repos/$SOURCE_REPO/git/ref/tags/nightly" --jq .object.sha)
+            updated=$(gh release view nightly --repo "$SOURCE_REPO" --json assets \
+              --jq ".assets[] | select(.name == \"$ASSET\") | .updatedAt")
+            day=$(date -u -d "$updated" +%Y%m%d)
+            version="0.0.0-nightly.$day.${commit:0:7}"
+          fi
+          {
+            echo "publish=true"
+            echo "sha=$sha"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Rewrite the version and checksum
+        if: steps.fetch.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+          SHA: ${{ steps.fetch.outputs.sha }}
+        run: |
+          set -eu
+          printf 'version=%s\nsha256=%s\n' "$VERSION" "$SHA" > "$PIN"
+          git diff
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.fetch.outputs.publish == 'true'
+
+      - name: Build the signed index
+        if: steps.fetch.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+          KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          FDROID_KEYSTORE_PASS: ${{ secrets.FDROID_KEYSTORE_PASS }}
+        run: |
+          set -eu
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::FDROID_KEYSTORE_BASE64 is not set"; exit 1; }
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 -d > keystore.p12)
+          chmod 600 config.yml
+          mkdir -p repo
+          cp "$RUNNER_TEMP/$ASSET" "repo/${APP_ID}_$VERSION.apk"
+          uvx --from "$FDROIDSERVER" fdroid update
+
+      - name: Check the index
+        if: steps.fetch.outputs.publish == 'true'
+        env:
+          SHA: ${{ steps.fetch.outputs.sha }}
+          FDROID_KEYSTORE_PASS: ${{ secrets.FDROID_KEYSTORE_PASS }}
+        run: |
+          set -eu
+          signer=$(sed -n 's/^AllowedAPKSigningKeys: //p' "metadata/$APP_ID.yml")
+          jq -e --arg id "$APP_ID" --arg sha "$SHA" --arg signer "$signer" \
+            '[.packages[$id].versions[] | select(.file.sha256 == $sha and (.manifest.signer.sha256 | index($signer)))] | length == 1' \
+            repo/index-v2.json
+          jarsigner -verify repo/entry.jar | grep -qF "jar verified"
+          # The fingerprint users are told to expect is the key that signed the index.
+          fingerprint=$(keytool -exportcert -keystore keystore.p12 -storepass:env FDROID_KEYSTORE_PASS -alias repo \
+            | sha256sum | cut -d' ' -f1 | tr a-f A-F)
+          grep -qF "$fingerprint" README.md
+          rm keystore.p12
+
+      - name: Commit the pin
+        if: steps.fetch.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: |
+          set -eu
+          git diff --quiet "$PIN" && exit 0
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "tereditor $VERSION" "$PIN"
+
+      - name: Collect the site
+        if: steps.fetch.outputs.publish == 'true'
+        run: mkdir site && mv repo site/repo
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: steps.fetch.outputs.publish == 'true'
+        with:
+          path: site
+
+      - id: deploy
+        if: steps.fetch.outputs.publish == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Push the pin
+        if: steps.fetch.outputs.publish == 'true'
+        run: git push

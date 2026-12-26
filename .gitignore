@@ -1,0 +1,8 @@
+# The repository signing key and its password; CI gets them from secrets.
+keystore.p12
+keystore.pass
+# fdroidserver's output
+/repo/
+/tmp/
+/archive/
+/site/

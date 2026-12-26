@@ -1,0 +1,20 @@
+Name: tereditor (nightly)
+Summary: Android client for a tereditor host
+Description: |-
+  Shows the tereditor workbench of another machine: browse and edit files, review
+  changes, and use its terminals and coding agents. Work keeps running on the host
+  when you close the app.
+
+  Needs a running tereditor desktop app or tereditor-host on a network the phone
+  can reach. The connection is not encrypted by itself, so use an encrypted
+  network such as Tailscale.
+Categories:
+  - Development
+License: PolyForm-Shield-1.0.0
+AuthorName: CommanderTvis
+WebSite: https://github.com/CommanderTvis/tereditor
+SourceCode: https://github.com/CommanderTvis/tereditor
+IssueTracker: https://github.com/CommanderTvis/tereditor/issues
+
+# fdroid update drops an APK signed with any other key.
+AllowedAPKSigningKeys: a37c490b0db8e1dd19151ddfcce7b223d2db38c019eb7d1f2ba04c7dce17c124
